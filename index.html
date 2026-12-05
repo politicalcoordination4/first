@@ -1689,21 +1689,28 @@ function buildOfficialReport(rows, cfg){
     TYPE_ORDER.concat(['other']).forEach(function(t){
       stat[t] = {total:0, ans:0, defer:0, deferAns:0, wd:0};
     });
+    var oddTypes = {};
     groups.forEach(function(g){
       var s = stat[g.type] || stat.other;
       s.total++;
       if(g.answered)     s.ans++;
       if(g.everDeferred){ s.defer++; if(g.answered) s.deferAns++; }
       if(g.withdrawn)    s.wd++;
+      if(g.type === 'other'){
+        var rawCat = cv(g.rows[0],'c_category').trim() || '(ช่องว่าง)';
+        if(!oddTypes[rawCat]) oddTypes[rawCat] = [];
+        oddTypes[rawCat].push({ date: cv(g.rows[0],'c_date'), topic: g.topic });
+      }
     });
 
+    /* ไม่นับกระทู้ที่อ่านประเภทไม่ออกเข้ายอดรวม — แจ้งเตือนแยกต่างหากแทน */
     var gTotal=0, gAns=0;
-    TYPE_ORDER.concat(['other']).forEach(function(t){ gTotal += stat[t].total; gAns += stat[t].ans; });
+    TYPE_ORDER.forEach(function(t){ gTotal += stat[t].total; gAns += stat[t].ans; });
 
     head(no+'.๓   จำนวนกระทู้ที่ตอบในที่ประชุมสภา   จำนวน '+
          thNum(gAns)+'/'+thNum(gTotal)+' กระทู้ (ร้อยละ '+thNum(pct(gAns,gTotal))+')');
 
-    TYPE_ORDER.concat(stat.other.total ? ['other'] : []).forEach(function(t){
+    TYPE_ORDER.forEach(function(t){
       var s = stat[t];
       if(!s.total) return;
       kv(TYPE_LABEL[t], 'จำนวน '+thNum(s.ans)+'/'+thNum(s.total)+
@@ -1714,6 +1721,20 @@ function buildOfficialReport(rows, cfg){
       if(s.wd)       parts.push('ถอนแล้ว '+thNum(s.wd)+' กระทู้');
       if(parts.length) sub('('+parts.join(' / ')+')');
     });
+
+    if(stat.other.total){
+      var oddMsg = Object.keys(oddTypes).map(function(k){
+        var items = oddTypes[k];
+        var sample = items.slice(0,3).map(function(x){
+          return (x.date ? toThaiDate(fmtDate(x.date))+' ' : '') + '“'+x.topic.substring(0,28)+'”';
+        }).join(' / ');
+        return 'ช่องประเภทเป็น ' + k + ' ' + thNum(items.length) + ' เรื่อง — ' + sample +
+               (items.length>3 ? ' …' : '');
+      });
+      warn.push('มี '+thNum(stat.other.total)+' กระทู้ที่อ่านประเภทไม่ออก ไม่ถูกนับในข้อ '+no+'.๓ · ' +
+                oddMsg.join(' · ') +
+                ' · แก้ช่องประเภทกระทู้ในชีตให้เป็น “กระทู้ถามสดด้วยวาจา” / “กระทู้ถามทั่วไป” / “กระทู้ถามแยกเฉพาะ” แล้วโหลดใหม่');
+    }
     blank();
   }
 
