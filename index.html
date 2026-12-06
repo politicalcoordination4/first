@@ -1690,12 +1690,24 @@ function buildOfficialReport(rows, cfg){
       stat[t] = {total:0, ans:0, defer:0, deferAns:0, wd:0};
     });
     var oddTypes = {};
+    var deferDetail = {};
+    TYPE_ORDER.forEach(function(t){ deferDetail[t] = {ans:[], noAns:[], wd:[]}; });
+    function qLabel(g){
+      var n = cv(g.rows[0],'c_knum').replace(/\s+/g,'').trim();
+      return esc(n ? n : '“'+g.topic.substring(0,16)+'…”');
+    }
     groups.forEach(function(g){
       var s = stat[g.type] || stat.other;
       s.total++;
       if(g.answered)     s.ans++;
       if(g.everDeferred){ s.defer++; if(g.answered) s.deferAns++; }
       if(g.withdrawn)    s.wd++;
+      if(g.everDeferred && deferDetail[g.type]){
+        var dd = deferDetail[g.type];
+        if(g.answered)       dd.ans.push(qLabel(g));
+        else if(g.withdrawn) dd.wd.push(qLabel(g));
+        else                 dd.noAns.push(qLabel(g));
+      }
       if(g.type === 'other'){
         var rawCat = cv(g.rows[0],'c_category').trim() || '(ช่องว่าง)';
         if(!oddTypes[rawCat]) oddTypes[rawCat] = [];
@@ -1720,6 +1732,17 @@ function buildOfficialReport(rows, cfg){
       if(s.deferAns) parts.push('ตอบชี้แจงแล้ว '+thNum(s.deferAns)+' กระทู้');
       if(s.wd)       parts.push('ถอนแล้ว '+thNum(s.wd)+' กระทู้');
       if(parts.length) sub('('+parts.join(' / ')+')');
+    });
+
+    /* ลิสต์เลขที่กระทู้ให้ตรวจทีละเรื่อง (ไม่ถูกคัดลอกไปรายงาน) */
+    TYPE_ORDER.forEach(function(t){
+      var d = deferDetail[t];
+      if(!d || (!d.ans.length && !d.noAns.length && !d.wd.length)) return;
+      var parts = [];
+      if(d.noAns.length) parts.push('🔴 เลื่อนแล้วยังไม่ได้ตอบ ' + thNum(d.noAns.length) + ' เรื่อง — ' + d.noAns.join(', '));
+      if(d.wd.length)    parts.push('🔵 เลื่อนแล้วถอน ' + thNum(d.wd.length) + ' เรื่อง — ' + d.wd.join(', '));
+      if(d.ans.length)   parts.push('🟢 เลื่อนแล้วมาตอบแล้ว ' + thNum(d.ans.length) + ' เรื่อง — ' + d.ans.join(', '));
+      info.push('📌 ' + TYPE_LABEL[t] + '<br>&nbsp;&nbsp;&nbsp;' + parts.join('<br>&nbsp;&nbsp;&nbsp;'));
     });
 
     if(stat.other.total){
@@ -1754,6 +1777,30 @@ function buildOfficialReport(rows, cfg){
     head(no+'.๔   รัฐมนตรีที่มาตอบกระทู้ถามมากที่สุด ๕ ลำดับแรก');
     if(!top.length) line('        (ไม่พบข้อมูลผู้ตอบในช่วงที่เลือก)');
     else top.forEach(function(m,i){ numItem(i+1, m.name, 'ตอบชี้แจง '+thNum(m.n)+' กระทู้'); });
+  }
+
+  /* กระทู้ที่เลื่อนไปวันเกินช่วงที่เลือก — จะไม่มีทางถูกตอบในช่วงนี้
+     ถ้าวันนั้นไม่มีประชุมแล้ว (เช่น หมดสมัยประชุม) ก็คือตกไป */
+  if(cfg.rangeToVal){
+    var beyond = {};
+    var beyondN = 0;
+    rows.forEach(function(r){
+      if(classifyStatus(r) !== 'defer') return;
+      var raw = cv(r,'c_deferdate');
+      var dd = parseDateVal(raw);
+      if(dd && dd > cfg.rangeToVal){
+        var k = toThaiDate(fmtDate(raw));
+        beyond[k] = (beyond[k]||0) + 1;
+        beyondN++;
+      }
+    });
+    if(beyondN){
+      var bTxt = Object.keys(beyond).map(function(d){
+        return d+' '+thNum(beyond[d])+' กระทู้';
+      }).join(' · ');
+      warn.push('มี '+thNum(beyondN)+' กระทู้ที่เลื่อนไปวันเกินช่วงที่เลือก (' + bTxt +
+                ') — นับเป็น “เลื่อนแล้วยังไม่ได้ตอบ” ถ้าวันนั้นไม่มีประชุมแล้วก็คือตกไป');
+    }
   }
 
   return {
@@ -1804,6 +1851,9 @@ function livePartiesIn(rows){
 
 function renderReportCard(rows){
   var cfg = loadReportCfg();
+  /* วันสิ้นสุดช่วงที่เลือก — ใช้ดูว่ามีกระทู้เลื่อนทะลุช่วงไปไหม */
+  var _to = document.getElementById('dateTo');
+  cfg.rangeToVal = (_to && _to.value) ? parseDateVal(_to.value) : 0;
   var rep = buildOfficialReport(rows, cfg);
   window.__reportText = rep.text;
   window.__reportHtml = rep.html;
@@ -1825,7 +1875,7 @@ function renderReportCard(rows){
     : '';
   var infoHtml = (rep.info && rep.info.length)
     ? '<div class="rp-info"><b>ตรวจสอบรายวัน</b> (ไม่ถูกคัดลอกไปรายงาน)<br>'+
-      rep.info.map(function(w){return esc(w);}).join('<br>')+'</div>'
+      rep.info.join('<br>')+'</div>'
     : '';
 
   return '<div class="stat-card" style="grid-column:1/-1">'+
@@ -1958,13 +2008,19 @@ function renderStats(){
   // ── นับตามกระทรวง (คอลัมน์ F) ──
   var byMin={};
 
+  /* ── นับสถานะ "รายเรื่อง" ให้ตรงกับรายงาน ──
+     สายเลื่อนของกระทู้เดียวกันนับเป็น ๑ เรื่อง ไม่ใช่หลายแถว */
+  var qGroups = groupQuestions(rows);
+  for(var qi=0; qi<qGroups.length; qi++){
+    var g = qGroups[qi];
+    if(g.answered)          cAns++;
+    else if(g.withdrawn)    cWithdraw++;
+    else if(g.everDeferred) cDefer++;      /* เลื่อนแล้วยังไม่ได้ตอบ */
+    else                    cConsider++;   /* ค้างโดยไม่เคยเลื่อน */
+  }
+
   for(var i=0;i<rows.length;i++){
     var st=classifyStatus(rows[i]);
-    if(st==='answered')cAns++;
-    else if(st==='defer')cDefer++;
-    else if(st==='withdraw')cWithdraw++;
-    else if(st==='consider')cConsider++;
-    else cOther++;
 
     var resp=cv(rows[i],'c_responder').trim();
     if(resp){
@@ -1982,7 +2038,7 @@ function renderStats(){
     }
   }
 
-  var total=rows.length;
+  var total=qGroups.length;
   var unanswered=cDefer+cConsider+cOther; // ไม่นับถอน (ถือว่าจบแล้ว)
   var effTotal=cAns+unanswered; // ไม่รวมถอนในการคิด %
   var ansPct=effTotal>0?Math.round(cAns/effTotal*100):0;
@@ -2000,7 +2056,8 @@ function renderStats(){
         (cWithdraw>0?'<div class="lg"><span class="dot" style="background:#7EC8E3"></span>ถอนกระทู้ <b>'+toThai(cWithdraw)+'</b></div>':'')+
       '</div>'+
     '</div>'+
-    '<div class="stats-note">* คิด % จากกระทู้ที่ยังดำเนินการ (ไม่รวมถอนกระทู้) · รวมทั้งหมด '+toThai(total)+' กระทู้</div>'+
+    '<div class="stats-note">* นับเป็น “เรื่อง” — สายเลื่อนของกระทู้เดียวกันนับเป็น ๑ กระทู้ (ตรงกับรายงาน)<br>'+
+    '* คิด % จากกระทู้ที่ยังดำเนินการ (ไม่รวมถอนกระทู้) · รวม '+toThai(total)+' กระทู้ จาก '+toThai(rows.length)+' แถวในชีต</div>'+
   '</div>';
 
   // ═══ การ์ด 2: วงกลมละเอียด (แยกสถานะ) ═══
@@ -2019,8 +2076,8 @@ function renderStats(){
     '<div class="donut-wrap">'+donutDetail+
       '<div class="donut-legend">'+
         legendRow('#2e7d32','ตอบชี้แจงแล้ว',cAns)+
-        legendRow('#c62828','เลื่อนตอบ',cDefer)+
-        legendRow('#f9a825','ระหว่างพิจารณา',cConsider)+
+        legendRow('#c62828','เลื่อนแล้วยังไม่ได้ตอบ',cDefer)+
+        legendRow('#f9a825','ค้าง (ไม่เคยเลื่อน)',cConsider)+
         legendRow('#7EC8E3','ถอนกระทู้',cWithdraw)+
         legendRow('#bbb','อื่นๆ / ไม่ระบุ',cOther)+
       '</div>'+
