@@ -1447,6 +1447,36 @@ function typeOrderFor(ch){ return ch==='สว.' ? TYPE_ORDER_SV : TYPE_ORDER_SS
 function inSessionTypesFor(ch){
   return ch==='สว.' ? ['oral'] : ['live','gen'];
 }
+/**
+ * ค่าตัวแทนของ "ทั้งสายเลื่อน" — ใช้ตอนนับรายเรื่อง จะได้ไม่นับซ้ำ
+ * preferAnswered = true  → เอาจากแถวที่มาตอบจริง (ใครมาตอบ คนนั้นได้เครดิต)
+ *                          ถ้าไม่มี ไล่จากแถวล่าสุดขึ้นไป (ผู้ถูกมอบหมายล่าสุด)
+ * preferAnswered = false → เอาจากแถวแรกสุด (ค่าตั้งต้นตอนบรรจุ เช่น กระทรวงที่ถูกถาม)
+ */
+function groupPick(g, id, preferAnswered){
+  var rs = g.rows, i, v;
+  if(preferAnswered && g.answered){
+    for(i=0;i<rs.length;i++){
+      if(classifyStatus(rs[i])==='answered'){
+        v = cv(rs[i], id).replace(/\s+/g,' ').trim();
+        if(v) return v;
+      }
+    }
+  }
+  if(preferAnswered){
+    for(i=rs.length-1;i>=0;i--){
+      v = cv(rs[i], id).replace(/\s+/g,' ').trim();
+      if(v) return v;
+    }
+  } else {
+    for(i=0;i<rs.length;i++){
+      v = cv(rs[i], id).replace(/\s+/g,' ').trim();
+      if(v) return v;
+    }
+  }
+  return '';
+}
+
 /* สภาของแถวหนึ่ง — ใช้ป้ายจากชีตก่อน
    ถ้าไม่มีป้าย (เช่น วางข้อมูลเองโดยไม่เลือกสภา) ให้เดาจากประเภทกระทู้ */
 function chamberOf(r, fallback){
@@ -1842,20 +1872,28 @@ function buildOfficialReport(rows, cfg){
 
   /* ─────────── ๑.๔ รัฐมนตรี ๕ ลำดับแรก ─────────── */
   if(cfg.sections.s4){
+    /* นับรายเรื่อง — กระทู้เดียวกันที่เลื่อนหลายรอบนับครั้งเดียว
+       ตอบ ๙/๑๘ = ถูกมอบหมาย ๑๘ กระทู้ ตอบไป ๙ กระทู้ ไม่ใช่เลื่อน ๑๘ รอบ */
     var byMin = {};
-    rows.forEach(function(r){
-      if(classifyStatus(r)!=='answered') return;
-      var nm = cv(r,'c_responder').replace(/\s+/g,' ').trim();
+    groups.forEach(function(g){
+      var nm = groupPick(g,'c_responder',true);
       if(!nm) return;
-      byMin[nm] = (byMin[nm]||0) + 1;
+      if(!byMin[nm]) byMin[nm] = {ans:0, total:0};
+      byMin[nm].total++;
+      if(g.answered) byMin[nm].ans++;
     });
-    var top = Object.keys(byMin).map(function(k){ return {name:k, n:byMin[k]}; })
-                    .sort(function(a,b){ return b.n-a.n || a.name.localeCompare(b.name,'th'); })
+    var top = Object.keys(byMin).map(function(k){
+                      return {name:k, n:byMin[k].ans, t:byMin[k].total};
+                    })
+                    .sort(function(a,b){ return b.n-a.n || b.t-a.t || a.name.localeCompare(b.name,'th'); })
                     .slice(0,5);
 
     head(no+'.๔   รัฐมนตรีที่มาตอบกระทู้ถามมากที่สุด ๕ ลำดับแรก');
     if(!top.length) line('        (ไม่พบข้อมูลผู้ตอบในช่วงที่เลือก)');
-    else top.forEach(function(m,i){ numItem(i+1, m.name, 'ตอบชี้แจง '+thNum(m.n)+' กระทู้'); });
+    else top.forEach(function(m,i){
+      numItem(i+1, m.name, 'ตอบชี้แจง '+thNum(m.n)+'/'+thNum(m.t)+' กระทู้'+
+        (m.t>0 ? ' (ร้อยละ '+thNum(Math.round(m.n/m.t*100))+')' : ''));
+    });
   }
 
   /* กระทู้ที่เลื่อนไปวันเกินช่วงที่เลือก — จะไม่มีทางถูกตอบในช่วงนี้
@@ -2127,22 +2165,24 @@ function buildChamberBlock(rows, ch, sfx){
     else                    cConsider++;   /* ค้างโดยไม่เคยเลื่อน */
   }
 
-  for(var i=0;i<rows.length;i++){
-    var st=classifyStatus(rows[i]);
+  /* ── อันดับผู้ตอบ / กระทรวง — นับ "รายเรื่อง" เช่นกัน ──
+     กระทู้เดียวกันที่เลื่อนหลายรอบต้องนับครั้งเดียว ไม่ใช่นับทุกแถว
+     เช่น ตอบ ๙/๑๘ = ถูกมอบหมาย ๑๘ กระทู้ ไม่ใช่ถูกเลื่อน ๑๘ รอบ */
+  for(var qj=0; qj<qGroups.length; qj++){
+    var gq    = qGroups[qj];
+    var isAns = gq.answered;
 
-    var resp=cv(rows[i],'c_responder').trim();
+    var resp = groupPick(gq,'c_responder',true);   /* ผู้ที่มาตอบจริง มิฉะนั้นผู้ที่ถูกมอบล่าสุด */
     if(resp){
       if(!byResp[resp])byResp[resp]={total:0,ans:0,unans:0};
       byResp[resp].total++;
-      if(st==='answered')byResp[resp].ans++;
-      else byResp[resp].unans++;
+      if(isAns)byResp[resp].ans++; else byResp[resp].unans++;
     }
-    var min=cv(rows[i],'c_ask').trim();
+    var min = groupPick(gq,'c_ask',false);          /* กระทรวงที่ถูกถามตั้งแต่แรก */
     if(min){
       if(!byMin[min])byMin[min]={total:0,ans:0,unans:0};
       byMin[min].total++;
-      if(st==='answered')byMin[min].ans++;
-      else byMin[min].unans++;
+      if(isAns)byMin[min].ans++; else byMin[min].unans++;
     }
   }
 
@@ -2203,7 +2243,9 @@ function buildChamberBlock(rows, ch, sfx){
     '<div class="rank-list">'+
     (topResp.length?topResp.map(function(r,i){return rankRow(i,r.name,r.ans,r.total,'#2e7d32');}).join(''):'<div class="rank-empty">ไม่มีข้อมูลผู้ถูกมอบหมาย (คอลัมน์ H)</div>')+
     '</div>'+
-    '<div class="stats-note">เรียงตามอัตราการตอบ (%) จากมากไปน้อย · นับจากคอลัมน์ H (ชื่อผู้ตอบ/ผู้ถูกมอบหมาย)</div>'+
+    '<div class="stats-note">เรียงตามอัตราการตอบ (%) จากมากไปน้อย · นับจากคอลัมน์ H (ชื่อผู้ตอบ/ผู้ถูกมอบหมาย)<br>'+
+    '* ตัวเลขเป็น “กระทู้” ไม่ใช่ “รอบ” — ตอบ ๙/๑๘ คือถูกมอบหมาย ๑๘ กระทู้ ตอบไป ๙ กระทู้ '+
+    'กระทู้เดียวกันที่เลื่อนหลายรอบนับครั้งเดียว</div>'+
   '</div>';
 
   // ═══ การ์ด 4: อันดับผู้ถูกมอบหมาย (ตอบน้อยสุด / ค้างมากสุด) ═══
@@ -2213,7 +2255,8 @@ function buildChamberBlock(rows, ch, sfx){
     '<div class="rank-list">'+
     (bottomResp.length?bottomResp.map(function(r,i){return rankRow(i,r.name,r.ans,r.total,'#c62828');}).join(''):'<div class="rank-empty">ไม่มีข้อมูล</div>')+
     '</div>'+
-    '<div class="stats-note">เรียงตามอัตราการตอบ (%) จากน้อยไปมาก · % ต่ำ = ค้างตอบเยอะ</div>'+
+    '<div class="stats-note">เรียงตามอัตราการตอบ (%) จากน้อยไปมาก · % ต่ำ = ค้างตอบเยอะ<br>'+
+    '* ตัวเลขเป็น “กระทู้” ไม่ใช่ “รอบ” — กระทู้เดียวกันที่เลื่อนหลายรอบนับครั้งเดียว</div>'+
   '</div>';
 
   // ═══ การ์ด 5: อันดับกระทรวง ═══
@@ -2239,7 +2282,8 @@ function buildChamberBlock(rows, ch, sfx){
     '<div class="rank-list">'+
     (topMin.length?minRows:'<div class="rank-empty">ไม่มีข้อมูลกระทรวง (คอลัมน์ F)</div>')+
     '</div>'+
-    '<div class="stats-note">แถบเขียว = สัดส่วนที่ตอบแล้ว · ตัวเลขแดง = จำนวนที่ยังค้างตอบ · นับจากคอลัมน์ F (กระทรวงที่ถูกถาม)</div>'+
+    '<div class="stats-note">แถบเขียว = สัดส่วนที่ตอบแล้ว · ตัวเลขแดง = จำนวนที่ยังค้างตอบ · นับจากคอลัมน์ F (กระทรวงที่ถูกถาม)<br>'+
+    '* ตัวเลขเป็น “กระทู้” ไม่ใช่ “รอบ” — กระทู้เดียวกันที่เลื่อนหลายรอบนับครั้งเดียว</div>'+
   '</div>';
 
   var cardReport = renderReportCard(rows, ch, sfx);
