@@ -298,6 +298,7 @@ body.edit-on .doc{cursor:text}
   font-size:13px;color:#8c2a47;line-height:1.75;margin-bottom:6px}
 .ch-nodate{background:#f1f3f5;border:1.5px solid #c4ccd4;border-radius:8px;padding:10px 15px;
   font-size:13px;color:#495862;line-height:1.75;margin-bottom:6px}
+.rp-hint{color:#6a7b88;font-size:11.5px;font-weight:400}
 .rp-ch{display:inline-block;background:#90bff0;color:#0b3c78;font-size:12.5px;font-weight:700;
   padding:2px 9px;border-radius:5px;vertical-align:middle;margin-right:4px}
 .rp-ch.sv{background:#c79be0;color:#4a0d6b}
@@ -1443,9 +1444,11 @@ var TYPE_LABEL  = { live:'กระทู้ถามสดด้วยวาจ
                     oral:'กระทู้ถามด้วยวาจา',  doc:'กระทู้ถามเป็นหนังสือ',
                     other:'อื่น ๆ' };
 function typeOrderFor(ch){ return ch==='สว.' ? TYPE_ORDER_SV : TYPE_ORDER_SS; }
-/* ประเภทที่ "ตอบในที่ประชุม" — ใช้กับข้อ ๒ */
+/* ประเภทที่ "ตอบในที่ประชุม" — ใช้กับข้อ ๒
+   สส. : สดด้วยวาจา + ทั่วไป (แยกเฉพาะไม่ได้ตอบในที่ประชุม)
+   สว. : ทั้งสองประเภท — กระทู้ถามเป็นหนังสือของ สว. ก็ตอบในที่ประชุมเช่นกัน */
 function inSessionTypesFor(ch){
-  return ch==='สว.' ? ['oral'] : ['live','gen'];
+  return ch==='สว.' ? ['oral','doc'] : ['live','gen'];
 }
 /**
  * ค่าตัวแทนของ "ทั้งสายเลื่อน" — ใช้ตอนนับรายเรื่อง จะได้ไม่นับซ้ำ
@@ -1778,10 +1781,11 @@ function buildOfficialReport(rows, cfg){
     if(dayOnly){
       warn.push('มีแถวที่ลงไว้แต่วันที่ ' + thNum(dayOnly) + ' แถว (วันที่ไม่มีวาระกระทู้/ไม่มีประชุม) — ไม่ถูกนับใน “' + thNum(totalDays) + ' ครั้ง”');
     }
-    if(cfg.inSessionOnly)
-      warn.push(isSV
-        ? 'ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามด้วยวาจา (กระทู้ถามเป็นหนังสือไม่ได้ตอบในที่ประชุม)'
-        : 'ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามสดฯ และทั่วไป (กระทู้แยกเฉพาะไม่ได้ตอบในที่ประชุม)');
+    if(cfg.inSessionOnly){
+      if(isSV) info.push('ℹ️ ข้อ '+no+'.๒ นับทั้งกระทู้ถามด้วยวาจาและกระทู้ถามเป็นหนังสือ — '+
+                         'ของวุฒิสภาตอบในที่ประชุมทั้งสองประเภท');
+      else     warn.push('ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามสดฯ และทั่วไป (กระทู้แยกเฉพาะไม่ได้ตอบในที่ประชุม)');
+    }
     blank();
   }
 
@@ -2024,7 +2028,8 @@ function renderReportCard(rows, ch, sfx){
       secBtn('s1','๑ ถามสดฯ')+secBtn('s2','๒ ตอบครบ')+secBtn('s3','๓ จำนวนตอบ')+secBtn('s4','๔ รัฐมนตรี')+
       '<span class="rp-sep">|</span>'+
       '<label class="rp-chk"><input type="checkbox" class="rp-insession"'+(cfg.inSessionOnly?' checked':'')+
-        '> ข้อ ๒ นับเฉพาะกระทู้ในที่ประชุม</label>'+
+        '> ข้อ ๒ นับเฉพาะกระทู้ในที่ประชุม'+
+        (isSV ? ' <span class="rp-hint">(สว. ตอบในที่ประชุมทั้งสองประเภท)</span>' : '')+'</label>'+
     '</div>'+
 
     (parties.length ?
