@@ -286,6 +286,21 @@ body.edit-on .doc{cursor:text}
 .rp-tbl .rp-line{padding-left:40px}
 .rp-tbl .rp-gap{height:11px;line-height:11px;font-size:1px}
 @media print{.rp-cfg,.rp-actions,.rp-warn{display:none!important}}
+/* ── ป้ายแยกสภา — กันสับสนว่าตัวเลขชุดไหนของใคร ── */
+.ch-band{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:26px 0 14px;
+  padding:11px 18px;border-radius:9px;font-size:15px;color:#0d47a1;
+  background:#e3f0fd;border:2px solid #90bff0;border-left-width:7px}
+.ch-band b{font-size:17px;font-weight:800;letter-spacing:.5px}
+.ch-band span{margin-left:auto;font-size:12.5px;color:#4a6d96}
+.ch-band.sv{color:#6a1b9a;background:#f5eafc;border-color:#c79be0}
+.ch-band.sv span{color:#8457a0}
+.ch-split{background:#fdeef2;border:1.5px solid #e8a7bb;border-radius:8px;padding:10px 15px;
+  font-size:13px;color:#8c2a47;line-height:1.75;margin-bottom:6px}
+.ch-nodate{background:#f1f3f5;border:1.5px solid #c4ccd4;border-radius:8px;padding:10px 15px;
+  font-size:13px;color:#495862;line-height:1.75;margin-bottom:6px}
+.rp-ch{display:inline-block;background:#90bff0;color:#0b3c78;font-size:12.5px;font-weight:700;
+  padding:2px 9px;border-radius:5px;vertical-align:middle;margin-right:4px}
+.rp-ch.sv{background:#c79be0;color:#4a0d6b}
 
 </style>
 </head>
@@ -363,7 +378,12 @@ body.edit-on .doc{cursor:text}
       <p><b>✂️ วางข้อมูลจาก Google Sheets โดยตรง</b><br>
       Ctrl+A → Ctrl+C จาก Sheet แล้ววางที่นี่ → กด <b>ใช้ข้อมูลนี้</b></p>
       <textarea id="csvPaste" rows="4" placeholder="วางข้อมูลที่นี่..."></textarea>
-      <div style="display:flex;gap:8px;margin-top:8px">
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <select id="pasteSrc" title="ข้อมูลที่วางเป็นของสภาไหน" style="padding:7px 10px;border:1.5px solid #a5d6a7;border-radius:5px;font-size:13px">
+          <option value="">🏛️ เดาจากประเภทกระทู้</option>
+          <option value="สส.">สส. (สภาผู้แทนราษฎร)</option>
+          <option value="สว.">สว. (วุฒิสภา)</option>
+        </select>
         <button class="btn btn-green" id="btnUsePaste">✅ ใช้ข้อมูลนี้</button>
         <button class="btn btn-gray"  id="btnClearPaste">🗑️ ล้าง</button>
         <button class="btn btn-gray"  id="btnSample">📋 ทดสอบตัวอย่าง</button>
@@ -1405,14 +1425,57 @@ var LS_REPORT_CFG  = 'krathu_report_cfg';
 /* ── ชนิดกระทู้ ── */
 function normType(s){
   var t = String(s||'').replace(/เเ/g,'แ').replace(/\s+/g,'');
+  /* ── สส. ── */
   if(t.indexOf('สดด้วยวาจา')>=0 || t.indexOf('ถามสด')>=0) return 'live';
   if(t.indexOf('แยกเฉพาะ')>=0) return 'sep';
   if(t.indexOf('ทั่วไป')>=0)   return 'gen';
+  /* ── สว. ── ต้องตรวจหลัง live เสมอ เพราะ "สดด้วยวาจา" ก็มีคำว่า "ด้วยวาจา" */
+  if(t.indexOf('เป็นหนังสือ')>=0 || t.indexOf('เปนหนังสือ')>=0) return 'doc';
+  if(t.indexOf('ด้วยวาจา')>=0) return 'oral';
   return 'other';
 }
-var TYPE_ORDER  = ['live','gen','sep'];
+/* ลำดับประเภทแยกตามสภา — ห้ามเอาสองสภามารวมกัน */
+var TYPE_ORDER_SS = ['live','gen','sep'];      /* สส. */
+var TYPE_ORDER_SV = ['oral','doc'];            /* สว. */
+var TYPE_ORDER    = TYPE_ORDER_SS;             /* ค่าเริ่มต้น (ใช้กับโค้ดเดิม) */
 var TYPE_LABEL  = { live:'กระทู้ถามสดด้วยวาจา', gen:'กระทู้ถามทั่วไป',
-                    sep:'กระทู้ถามแยกเฉพาะ',  other:'อื่น ๆ' };
+                    sep:'กระทู้ถามแยกเฉพาะ',
+                    oral:'กระทู้ถามด้วยวาจา',  doc:'กระทู้ถามเป็นหนังสือ',
+                    other:'อื่น ๆ' };
+function typeOrderFor(ch){ return ch==='สว.' ? TYPE_ORDER_SV : TYPE_ORDER_SS; }
+/* ประเภทที่ "ตอบในที่ประชุม" — ใช้กับข้อ ๒ */
+function inSessionTypesFor(ch){
+  return ch==='สว.' ? ['oral'] : ['live','gen'];
+}
+/* สภาของแถวหนึ่ง — ใช้ป้ายจากชีตก่อน
+   ถ้าไม่มีป้าย (เช่น วางข้อมูลเองโดยไม่เลือกสภา) ให้เดาจากประเภทกระทู้ */
+function chamberOf(r, fallback){
+  var s = r.__src || '';
+  if(s) return s;
+  var t = normType(cv(r,'c_category'));
+  if(t==='live' || t==='gen' || t==='sep') return 'สส.';
+  if(t==='oral' || t==='doc')              return 'สว.';
+  return fallback || '';
+}
+/* สภาที่ปรากฏในชุดแถวที่กรองไว้ · ติดป้าย __ch ให้ทุกแถวไปในตัว */
+function chambersIn(rows){
+  /* โหวตหาสภาหลัก ไว้ใช้กับแถวที่อ่านประเภทไม่ออกหรือลงไว้แต่วันที่ */
+  var vote = {};
+  for(var i=0;i<rows.length;i++){
+    var c = chamberOf(rows[i], '');
+    if(c) vote[c] = (vote[c]||0) + 1;
+  }
+  var fb = Object.keys(vote).sort(function(a,b){ return vote[b]-vote[a]; })[0] || '';
+
+  var seen = {}, out = [];
+  for(var j=0;j<rows.length;j++){
+    var ch = chamberOf(rows[j], fb);
+    rows[j].__ch = ch;
+    if(!seen[ch]){ seen[ch] = 1; out.push(ch); }
+  }
+  out.sort(function(a,b){ return (a==='สส.'?0:a==='สว.'?1:2) - (b==='สส.'?0:b==='สว.'?1:2); });
+  return out;
+}
 
 /* ── ดึงชื่อพรรคจากช่องผู้ถาม ── */
 function extractParty(asker){
@@ -1531,6 +1594,9 @@ function buildOfficialReport(rows, cfg){
   var H = [];          // แถวตาราง (สำหรับหน้าจอ/Word)
   var no = cfg.headNo || '๑';
   var W1 = 34, W2 = 46;
+  var CH   = cfg.chamber || '';                 /* 'สส.' | 'สว.' | '' */
+  var TORD = typeOrderFor(CH);                  /* ประเภทกระทู้ของสภานี้ */
+  var isSV = (CH === 'สว.');
 
   function head(txt){
     L.push(txt);
@@ -1558,7 +1624,11 @@ function buildOfficialReport(rows, cfg){
   blank();
 
   /* ─────────── ๑.๑ จัดลำดับถามสดฯ ฝ่ายรัฐบาล ─────────── */
-  if(cfg.sections.s1){
+  /* สว. ไม่มีสังกัดพรรค — ข้อนี้ใช้ไม่ได้ จึงข้ามไป */
+  if(cfg.sections.s1 && isSV){
+    info.push('ℹ️ ข้าม ข้อ '+no+'.๑ — สมาชิกวุฒิสภาไม่มีสังกัดพรรค จึงจัดลำดับการถามตามพรรคไม่ได้');
+  }
+  if(cfg.sections.s1 && !isSV){
     var live = groups.filter(function(g){ return g.type==='live'; });
     var gov = cfg.govParties || [];
     var byParty = {}, oppo = 0;
@@ -1584,11 +1654,11 @@ function buildOfficialReport(rows, cfg){
 
   /* ─────────── ๑.๒ วันที่ตอบครบทุกกระทู้ ─────────── */
   if(cfg.sections.s2){
+    var sessTypes = inSessionTypesFor(CH);
     var pool = rows.filter(function(r){
       if(!cv(r,'c_topic')) return false;
       if(!cfg.inSessionOnly) return true;
-      var t = normType(cv(r,'c_category'));
-      return t==='live' || t==='gen';
+      return sessTypes.indexOf(normType(cv(r,'c_category'))) >= 0;
     });
 
     /* คีย์เป็น "ค่าวันที่จริง" ไม่ใช่ข้อความ — กันวันเดียวกันพิมพ์คนละรูปแบบถูกนับซ้ำ */
@@ -1679,19 +1749,21 @@ function buildOfficialReport(rows, cfg){
       warn.push('มีแถวที่ลงไว้แต่วันที่ ' + thNum(dayOnly) + ' แถว (วันที่ไม่มีวาระกระทู้/ไม่มีประชุม) — ไม่ถูกนับใน “' + thNum(totalDays) + ' ครั้ง”');
     }
     if(cfg.inSessionOnly)
-      warn.push('ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามสดฯ และทั่วไป (กระทู้แยกเฉพาะไม่ได้ตอบในที่ประชุม)');
+      warn.push(isSV
+        ? 'ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามด้วยวาจา (กระทู้ถามเป็นหนังสือไม่ได้ตอบในที่ประชุม)'
+        : 'ข้อ '+no+'.๒ นับเฉพาะกระทู้ถามสดฯ และทั่วไป (กระทู้แยกเฉพาะไม่ได้ตอบในที่ประชุม)');
     blank();
   }
 
   /* ─────────── ๑.๓ จำนวนกระทู้ที่ตอบ ─────────── */
   if(cfg.sections.s3){
     var stat = {};
-    TYPE_ORDER.concat(['other']).forEach(function(t){
+    TORD.concat(['other']).forEach(function(t){
       stat[t] = {total:0, ans:0, defer:0, deferAns:0, wd:0};
     });
     var oddTypes = {};
     var deferDetail = {};
-    TYPE_ORDER.forEach(function(t){ deferDetail[t] = {ans:[], noAns:[], wd:[]}; });
+    TORD.forEach(function(t){ deferDetail[t] = {ans:[], noAns:[], wd:[], pend:[]}; });
     function qLabel(g){
       var n = cv(g.rows[0],'c_knum').replace(/\s+/g,'').trim();
       return esc(n ? n : '“'+g.topic.substring(0,16)+'…”');
@@ -1702,11 +1774,15 @@ function buildOfficialReport(rows, cfg){
       if(g.answered)     s.ans++;
       if(g.everDeferred){ s.defer++; if(g.answered) s.deferAns++; }
       if(g.withdrawn)    s.wd++;
-      if(g.everDeferred && deferDetail[g.type]){
+      if(deferDetail[g.type]){
         var dd = deferDetail[g.type];
-        if(g.answered)       dd.ans.push(qLabel(g));
-        else if(g.withdrawn) dd.wd.push(qLabel(g));
-        else                 dd.noAns.push(qLabel(g));
+        if(g.everDeferred){
+          if(g.answered)       dd.ans.push(qLabel(g));
+          else if(g.withdrawn) dd.wd.push(qLabel(g));
+          else                 dd.noAns.push(qLabel(g));
+        } else if(g.pending){
+          dd.pend.push(qLabel(g));          /* ค้างโดยไม่เคยเลื่อน */
+        }
       }
       if(g.type === 'other'){
         var rawCat = cv(g.rows[0],'c_category').trim() || '(ช่องว่าง)';
@@ -1717,12 +1793,12 @@ function buildOfficialReport(rows, cfg){
 
     /* ไม่นับกระทู้ที่อ่านประเภทไม่ออกเข้ายอดรวม — แจ้งเตือนแยกต่างหากแทน */
     var gTotal=0, gAns=0;
-    TYPE_ORDER.forEach(function(t){ gTotal += stat[t].total; gAns += stat[t].ans; });
+    TORD.forEach(function(t){ gTotal += stat[t].total; gAns += stat[t].ans; });
 
     head(no+'.๓   จำนวนกระทู้ที่ตอบในที่ประชุมสภา   จำนวน '+
          thNum(gAns)+'/'+thNum(gTotal)+' กระทู้ (ร้อยละ '+thNum(pct(gAns,gTotal))+')');
 
-    TYPE_ORDER.forEach(function(t){
+    TORD.forEach(function(t){
       var s = stat[t];
       if(!s.total) return;
       kv(TYPE_LABEL[t], 'จำนวน '+thNum(s.ans)+'/'+thNum(s.total)+
@@ -1735,11 +1811,12 @@ function buildOfficialReport(rows, cfg){
     });
 
     /* ลิสต์เลขที่กระทู้ให้ตรวจทีละเรื่อง (ไม่ถูกคัดลอกไปรายงาน) */
-    TYPE_ORDER.forEach(function(t){
+    TORD.forEach(function(t){
       var d = deferDetail[t];
-      if(!d || (!d.ans.length && !d.noAns.length && !d.wd.length)) return;
+      if(!d || (!d.ans.length && !d.noAns.length && !d.wd.length && !d.pend.length)) return;
       var parts = [];
       if(d.noAns.length) parts.push('🔴 เลื่อนแล้วยังไม่ได้ตอบ ' + thNum(d.noAns.length) + ' เรื่อง — ' + d.noAns.join(', '));
+      if(d.pend.length)  parts.push('🟡 ค้างโดยไม่เคยเลื่อน ' + thNum(d.pend.length) + ' เรื่อง — ' + d.pend.join(', ') + ' (เช็กว่าลืมกรอกสถานะหรือเปล่า)');
       if(d.wd.length)    parts.push('🔵 เลื่อนแล้วถอน ' + thNum(d.wd.length) + ' เรื่อง — ' + d.wd.join(', '));
       if(d.ans.length)   parts.push('🟢 เลื่อนแล้วมาตอบแล้ว ' + thNum(d.ans.length) + ' เรื่อง — ' + d.ans.join(', '));
       info.push('📌 ' + TYPE_LABEL[t] + '<br>&nbsp;&nbsp;&nbsp;' + parts.join('<br>&nbsp;&nbsp;&nbsp;'));
@@ -1756,7 +1833,9 @@ function buildOfficialReport(rows, cfg){
       });
       warn.push('มี '+thNum(stat.other.total)+' กระทู้ที่อ่านประเภทไม่ออก ไม่ถูกนับในข้อ '+no+'.๓ · ' +
                 oddMsg.join(' · ') +
-                ' · แก้ช่องประเภทกระทู้ในชีตให้เป็น “กระทู้ถามสดด้วยวาจา” / “กระทู้ถามทั่วไป” / “กระทู้ถามแยกเฉพาะ” แล้วโหลดใหม่');
+                ' · แก้ช่องประเภทกระทู้ในชีตให้เป็น ' +
+                TORD.map(function(t){ return '“'+TYPE_LABEL[t]+'”'; }).join(' / ') +
+                ' แล้วโหลดใหม่');
     }
     blank();
   }
@@ -1815,11 +1894,13 @@ function buildOfficialReport(rows, cfg){
 /* ═══ การ์ดรายงาน + ตั้งค่า + คัดลอก ═══ */
 
 function loadReportCfg(){
-  var cfg = { headNo:'๑', inSessionOnly:true, sections:{s1:true,s2:true,s3:true,s4:true}, govParties:[] };
+  var cfg = { headNo:'๑', headNoSV:'๒', inSessionOnly:true,
+              sections:{s1:true,s2:true,s3:true,s4:true}, govParties:[] };
   try{
     var raw = JSON.parse(localStorage.getItem(LS_REPORT_CFG)||'null');
     if(raw){
-      if(raw.headNo) cfg.headNo = raw.headNo;
+      if(raw.headNo)   cfg.headNo   = raw.headNo;
+      if(raw.headNoSV) cfg.headNoSV = raw.headNoSV;
       if(typeof raw.inSessionOnly==='boolean') cfg.inSessionOnly = raw.inSessionOnly;
       if(raw.sections) cfg.sections = raw.sections;
     }
@@ -1831,7 +1912,8 @@ function loadReportCfg(){
 function saveReportCfg(cfg){
   try{
     localStorage.setItem(LS_REPORT_CFG, JSON.stringify({
-      headNo:cfg.headNo, inSessionOnly:cfg.inSessionOnly, sections:cfg.sections
+      headNo:cfg.headNo, headNoSV:cfg.headNoSV,
+      inSessionOnly:cfg.inSessionOnly, sections:cfg.sections
     }));
     localStorage.setItem(LS_GOV_PARTIES, JSON.stringify(cfg.govParties||[]));
   }catch(e){}
@@ -1849,16 +1931,28 @@ function livePartiesIn(rows){
                .sort(function(a,b){ return b.n-a.n || a.name.localeCompare(b.name,'th'); });
 }
 
-function renderReportCard(rows){
+/**
+ * การ์ดรายงาน ๑ ใบ = ๑ สภา — ไม่เอา สส. กับ สว. มาประมวลรวมกัน
+ * ch  = 'สส.' | 'สว.' | ''   sfx = ท้ายชื่อ id กันชนกันเวลามีสองใบ
+ */
+function renderReportCard(rows, ch, sfx){
+  ch  = ch  || '';
+  sfx = sfx || '';
+  var isSV = (ch === 'สว.');
   var cfg = loadReportCfg();
+  cfg.chamber = ch;
+  if(isSV) cfg.headNo = cfg.headNoSV || '๒';
   /* วันสิ้นสุดช่วงที่เลือก — ใช้ดูว่ามีกระทู้เลื่อนทะลุช่วงไปไหม */
   var _to = document.getElementById('dateTo');
   cfg.rangeToVal = (_to && _to.value) ? parseDateVal(_to.value) : 0;
   var rep = buildOfficialReport(rows, cfg);
-  window.__reportText = rep.text;
+  if(!window.__rep) window.__rep = {};
+  window.__rep[sfx] = { text:rep.text, html:rep.html };
+  window.__reportText = rep.text;      /* คงไว้เพื่อความเข้ากันได้กับโค้ดเดิม */
   window.__reportHtml = rep.html;
 
-  var parties = livePartiesIn(rows);
+  /* พรรคใช้ได้เฉพาะ สส. — สว. ไม่มีสังกัดพรรค */
+  var parties = isSV ? [] : livePartiesIn(rows);
   var chips = parties.map(function(p){
     var on = cfg.govParties.indexOf(p.name) >= 0;
     return '<button type="button" class="rp-chip'+(on?' on':'')+'" data-party="'+esc(p.name)+'">'+
@@ -1878,16 +1972,20 @@ function renderReportCard(rows){
       rep.info.join('<br>')+'</div>'
     : '';
 
+  var chTag = ch ? '<span class="rp-ch'+(isSV?' sv':'')+'">'+esc(ch)+'</span> ' : '';
+
   return '<div class="stat-card" style="grid-column:1/-1">'+
-    '<h3>📄 ข้อความรายงาน (รูปแบบราชการ)</h3>'+
+    '<h3>'+chTag+'📄 ข้อความรายงาน (รูปแบบราชการ)'+
+      (ch ? ' — '+esc(ch==='สว.'?'วุฒิสภา':'สภาผู้แทนราษฎร') : '')+'</h3>'+
 
     '<div class="rp-cfg">'+
-      '<label>หัวข้อที่ <input type="text" id="rpHeadNo" value="'+esc(cfg.headNo)+'" maxlength="3"></label>'+
+      '<label>หัวข้อที่ <input type="text" class="rp-headno" data-sv="'+(isSV?'1':'0')+
+        '" value="'+esc(cfg.headNo)+'" maxlength="3"></label>'+
       '<span class="rp-sep">|</span>'+
       '<span class="rp-lbl">แสดง:</span> '+
       secBtn('s1','๑ ถามสดฯ')+secBtn('s2','๒ ตอบครบ')+secBtn('s3','๓ จำนวนตอบ')+secBtn('s4','๔ รัฐมนตรี')+
       '<span class="rp-sep">|</span>'+
-      '<label class="rp-chk"><input type="checkbox" id="rpInSession"'+(cfg.inSessionOnly?' checked':'')+
+      '<label class="rp-chk"><input type="checkbox" class="rp-insession"'+(cfg.inSessionOnly?' checked':'')+
         '> ข้อ ๒ นับเฉพาะกระทู้ในที่ประชุม</label>'+
     '</div>'+
 
@@ -1901,19 +1999,23 @@ function renderReportCard(rows){
     warnHtml+
 
     '<div class="rp-actions">'+
-      '<button type="button" class="btn btn-teal" id="rpCopyText">📋 คัดลอกข้อความ</button>'+
-      '<button type="button" class="btn btn-gray" id="rpCopyWord">📄 คัดลอกแบบ Word</button>'+
+      '<button type="button" class="btn btn-teal rp-copy-text" data-sfx="'+esc(sfx)+'">📋 คัดลอกข้อความ'+
+        (ch?' '+esc(ch):'')+'</button>'+
+      '<button type="button" class="btn btn-gray rp-copy-word" data-sfx="'+esc(sfx)+'">📄 คัดลอกแบบ Word'+
+        (ch?' '+esc(ch):'')+'</button>'+
       '<span class="rp-note">นับเป็น “เรื่อง” — สายเลื่อนของกระทู้เดียวกันนับเป็น ๑ กระทู้ '+
         '(รวม '+toThai(rep.groupCount)+' เรื่อง จาก '+toThai(rows.length)+' แถว)</span>'+
     '</div>'+
 
-    '<div class="rp-doc" id="rpDoc">'+rep.html+'</div>'+
+    '<div class="rp-doc" id="rpDoc'+esc(sfx)+'">'+rep.html+'</div>'+
   '</div>';
 }
 
 /* ── คัดลอก ── */
-function rpCopy(asHtml){
-  var text = window.__reportText || '';
+function rpCopy(asHtml, sfx){
+  sfx = sfx || '';
+  var bag  = (window.__rep && window.__rep[sfx]) || null;
+  var text = bag ? bag.text : (window.__reportText || '');
   if(!text){ setStatus('ยังไม่มีข้อความให้คัดลอก','s-err'); setTimeout(hideStatus,2000); return; }
 
   function done(){
@@ -1931,7 +2033,7 @@ function rpCopy(asHtml){
   }
 
   if(asHtml && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write){
-    var doc = document.getElementById('rpDoc');
+    var doc = document.getElementById('rpDoc'+sfx) || document.getElementById('rpDoc');
     var html = '<div style="font-family:\'TH Sarabun New\',Sarabun,sans-serif;font-size:16pt;line-height:1.5">'+
                (doc ? doc.innerHTML : '')+'</div>';
     navigator.clipboard.write([ new ClipboardItem({
@@ -1947,18 +2049,20 @@ function rpCopy(asHtml){
 
 /* ── ผูกปุ่มหลังวาดการ์ด ── */
 function bindReportCard(){
-  var headNo = document.getElementById('rpHeadNo');
-  if(headNo){
-    headNo.addEventListener('change', function(){
+  var headNos = document.querySelectorAll('.rp-headno');
+  for(var h=0; h<headNos.length; h++){
+    headNos[h].addEventListener('change', function(){
       var cfg = loadReportCfg();
-      cfg.headNo = this.value.trim() || '๑';
+      var v = this.value.trim();
+      if(this.getAttribute('data-sv')==='1') cfg.headNoSV = v || '๒';
+      else                                   cfg.headNo   = v || '๑';
       saveReportCfg(cfg); renderStats();
     });
   }
 
-  var inSess = document.getElementById('rpInSession');
-  if(inSess){
-    inSess.addEventListener('change', function(){
+  var inSesses = document.querySelectorAll('.rp-insession');
+  for(var s2=0; s2<inSesses.length; s2++){
+    inSesses[s2].addEventListener('change', function(){
       var cfg = loadReportCfg();
       cfg.inSessionOnly = this.checked;
       saveReportCfg(cfg); renderStats();
@@ -1986,20 +2090,24 @@ function bindReportCard(){
     });
   }
 
-  var bt = document.getElementById('rpCopyText');
-  if(bt) bt.addEventListener('click', function(){ rpCopy(false); });
-  var bw = document.getElementById('rpCopyWord');
-  if(bw) bw.addEventListener('click', function(){ rpCopy(true); });
+  var bts = document.querySelectorAll('.rp-copy-text');
+  for(var t2=0; t2<bts.length; t2++){
+    bts[t2].addEventListener('click', function(){ rpCopy(false, this.getAttribute('data-sfx')||''); });
+  }
+  var bws = document.querySelectorAll('.rp-copy-word');
+  for(var w2=0; w2<bws.length; w2++){
+    bws[w2].addEventListener('click', function(){ rpCopy(true, this.getAttribute('data-sfx')||''); });
+  }
 }
 
 
-function renderStats(){
-  var el=document.getElementById('statsEl');
-  var rows = window.__filteredRows || [];
-  if(!rows.length){
-    el.innerHTML='<div class="empty"><div class="ico">📊</div><p>ไม่มีข้อมูลสำหรับสร้างสถิติ<br>ลองโหลดข้อมูลหรือปรับตัวกรอง</p></div>';
-    return;
-  }
+/**
+ * สร้างการ์ดสถิติทั้งชุดของ "หนึ่งสภา"
+ * ch = 'สส.' | 'สว.' | ''  · sfx = ท้าย id กันชนกันเวลามีสองชุด
+ */
+function buildChamberBlock(rows, ch, sfx){
+  ch  = ch  || '';
+  sfx = sfx || '';
 
   // ── นับสถานะรวม ──
   var cAns=0,cDefer=0,cWithdraw=0,cConsider=0,cOther=0;
@@ -2134,14 +2242,70 @@ function renderStats(){
     '<div class="stats-note">แถบเขียว = สัดส่วนที่ตอบแล้ว · ตัวเลขแดง = จำนวนที่ยังค้างตอบ · นับจากคอลัมน์ F (กระทรวงที่ถูกถาม)</div>'+
   '</div>';
 
-  var cardReport = renderReportCard(rows);
+  var cardReport = renderReportCard(rows, ch, sfx);
 
-  el.innerHTML=
-    '<div class="stats-scope">📊 <span>สถิติของ:</span> '+(window.__scopeText||'ทั้งหมด')+'</div>'+
+  var band = ch
+    ? '<div class="ch-band'+(ch==='สว.'?' sv':'')+'">'+
+        '<b>'+esc(ch)+'</b> '+esc(ch==='สว.'?'วุฒิสภา':'สภาผู้แทนราษฎร')+
+        '<span>'+toThai(rows.length)+' แถว · '+toThai(qGroups.length)+' เรื่อง</span>'+
+      '</div>'
+    : '';
+
+  return band+
     '<div class="stats-grid" style="grid-template-columns:1fr">'+cardReport+'</div>'+
     '<div class="stats-grid">'+card1+card2+'</div>'+
     '<div class="stats-grid" style="grid-template-columns:1fr">'+card3+card4+card5+'</div>';
+}
 
+function renderStats(){
+  var el=document.getElementById('statsEl');
+  var raw = window.__filteredRows || [];
+  if(!raw.length){
+    el.innerHTML='<div class="empty"><div class="ico">📊</div><p>ไม่มีข้อมูลสำหรับสร้างสถิติ<br>ลองโหลดข้อมูลหรือปรับตัวกรอง</p></div>';
+    return;
+  }
+
+  /* ── นับเฉพาะแถวที่กรอก "วันที่บรรจุ" ไว้เท่านั้น ──
+     แถวที่ไม่มีวันที่ = ยังไม่ได้บรรจุเข้าวาระวันไหน จึงเอามาคิดอัตราการตอบไม่ได้
+     (เดิมตอนเลือกช่วงวันที่จะถูกตัดอยู่แล้ว แต่ตอนดู "ทั้งหมด" กลับถูกนับด้วย
+      ทำให้ตัวเลขพองขึ้นมาก — ตรงนี้ทำให้สองโหมดใช้กติกาเดียวกัน) */
+  var rows = [], noDate = 0;
+  for(var ri=0; ri<raw.length; ri++){
+    if(parseDateVal(cv(raw[ri],'c_date'))) rows.push(raw[ri]);
+    else if(cv(raw[ri],'c_topic'))         noDate++;
+  }
+  if(!rows.length){
+    el.innerHTML='<div class="empty"><div class="ico">📊</div><p>ไม่มีแถวที่กรอกวันที่บรรจุไว้<br>'+
+      'สถิติคิดเฉพาะกระทู้ที่บรรจุวาระแล้ว ('+toThai(noDate)+' แถวไม่มีวันที่)</p></div>';
+    return;
+  }
+  window.__statsNoDate = noDate;
+
+  /* ── แยกประมวลผลทีละสภา — ห้ามเอา สส. กับ สว. มารวมกัน ──
+     ประเภทกระทู้คนละชุด (สส. สดฯ/ทั่วไป/แยกเฉพาะ · สว. ด้วยวาจา/เป็นหนังสือ)
+     ตัวหารและเปอร์เซ็นต์จึงรวมกันไม่ได้ */
+  var chs = chambersIn(rows);
+  var html = '<div class="stats-scope">📊 <span>สถิติของ:</span> '+(window.__scopeText||'ทั้งหมด')+'</div>';
+
+  if(noDate){
+    html += '<div class="ch-nodate">📅 ไม่นับ '+toThai(noDate)+' แถวที่ยังไม่ได้กรอกวันที่บรรจุ — '+
+            'ถือว่ายังไม่ถูกบรรจุเข้าวาระวันไหน จึงไม่นำมาคิดอัตราการตอบ '+
+            '(ดูได้ที่หน้าเอกสาร ซึ่งแสดงครบทุกแถวตามเดิม)</div>';
+  }
+
+  if(chs.length > 1){
+    html += '<div class="ch-split">🔀 ช่วงที่เลือกมีทั้ง '+chs.map(esc).join(' และ ')+
+            ' — แยกสรุปคนละชุด ไม่นำตัวเลขมารวมกัน '+
+            '(ถ้าต้องการดูทีละสภา เลือกที่ช่อง “ประเภทสภา” ด้านบน)</div>';
+    for(var i=0;i<chs.length;i++){
+      var sub = rows.filter(function(r){ return (r.__ch||'') === chs[i]; });
+      html += buildChamberBlock(sub, chs[i], chs[i]==='สว.' ? 'SV' : (chs[i]==='สส.' ? 'SS' : 'X'+i));
+    }
+  } else {
+    html += buildChamberBlock(rows, chs[0]||'', chs[0]==='สว.' ? 'SV' : 'SS');
+  }
+
+  el.innerHTML = html;
   bindReportCard();
 }
 
@@ -2582,7 +2746,8 @@ document.addEventListener('DOMContentLoaded',function(){
   document.getElementById('btnUsePaste').addEventListener('click',function(){
     var raw=document.getElementById('csvPaste').value.trim();
     if(!raw){setStatus('ยังไม่ได้วางข้อมูล','s-err');return;}
-    loadRows(ingest(raw,''));
+    var ps=document.getElementById('pasteSrc');
+    loadRows(ingest(raw, ps ? ps.value : ''));
   });
   document.getElementById('btnClearPaste').addEventListener('click',function(){document.getElementById('csvPaste').value='';});
   document.getElementById('btnSample').addEventListener('click',function(){
