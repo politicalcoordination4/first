@@ -1518,17 +1518,24 @@ function extractParty(asker){
 
 /* ── กุญแจระบุ "เรื่อง" เพื่อรวมสายเลื่อนเข้าด้วยกัน ── */
 /* ลดรูปข้อความสำหรับเทียบกัน — ทนการพิมพ์เพี้ยนที่เจอบ่อยในชีต
-   ตัดช่องว่างทั้งหมด · ตัด | ที่ใช้บังคับขึ้นบรรทัดใหม่ · แก้ เเ เป็น แ */
+   ตัดช่องว่างทั้งหมด · ตัด | ที่ใช้บังคับขึ้นบรรทัดใหม่ · แก้ เเ เป็น แ
+   · แปลงเลขไทยเป็นอารบิก (บางแถวพิมพ์ ๕๐๐,๐๐๐ บางแถวพิมพ์ 500,000) */
+var _THDIG = {'๐':'0','๑':'1','๒':'2','๓':'3','๔':'4','๕':'5','๖':'6','๗':'7','๘':'8','๙':'9'};
 function keyText(s){
-  return String(s||'').replace(/[\s\u200b\u00a0|]/g,'').replace(/เเ/g,'แ');
+  return String(s||'')
+    .replace(/[\s\u200b\u00a0|]/g,'')
+    .replace(/เเ/g,'แ')
+    .replace(/[๐-๙]/g, function(d){ return _THDIG[d]; });
 }
+/* คีย์กระทู้ — ถ้ามีเลขที่กระทู้ใช้เลขที่ (แม่นที่สุด)
+   ถ้าไม่มี ใช้ "ชื่อเรื่อง" อย่างเดียว ไม่เอาชื่อผู้ถามมาร่วม
+   เพราะเรื่องเดียวกันคือกระทู้เดียวกัน แม้จะจดชื่อผู้ถามไว้คนละคน */
 function questionKey(r){
   var src = r.__src || '';
   var kn  = cv(r,'c_knum').replace(/\s+/g,'');
   var tp  = keyText(cv(r,'c_topic'));
-  var ak  = keyText(cv(r,'c_asker'));
   if(kn) return src+'|N:'+kn+'|'+tp.substring(0,30);
-  return  src+'|T:'+tp+'|'+ak.substring(0,30);
+  return  src+'|T:'+tp;
 }
 /* ดึงวันที่ออกจากข้อความหมายเหตุ เช่น "เลื่อนมาจากวันที่ ๑๔ ธันวาคม ๒๕๖๙" */
 function dateInText(t){
@@ -1563,35 +1570,60 @@ function groupQuestions(rows){
   function find(x){ while(par[x]!==x){ par[x] = par[par[x]]; x = par[x]; } return x; }
   function uni(a,b){ a=find(a); b=find(b); if(a!==b){ par[b]=a; return true; } return false; }
 
-  /* ชั้น ๑ — คีย์เดิม */
+  /* ดัชนี: วันที่ → แถวของวันนั้น ไว้ค้นเร็ว */
+  var byDate = {};
+  for(i=0;i<N;i++){
+    var dv = parseDateVal(cv(pool[i],'c_date'));
+    if(dv) (byDate[dv] || (byDate[dv]=[])).push(i);
+  }
+
+  /* ── แบ่งสมัยประชุมจากช่องว่างของวันประชุม ──
+     วันประชุมห่างกันเกิน ๓๐ วัน ถือว่าขึ้นสมัยใหม่ (ปกติห่างกัน ๗–๒๑ วัน)
+     กระทู้คนละสมัยห้ามยุบรวมกัน เพราะธรรมเนียมคือถอนกระทู้ก่อนปิดสมัย
+     แล้วบรรจุถามใหม่ในสมัยถัดไป ซึ่งนับเป็นคนละกระทู้ */
+  var SESSION_GAP = 30;
+  var sessOf = {};                                  /* วันที่ → เลขสมัย */
+  (function(){
+    var ds = [];
+    for(var k in byDate) if(byDate.hasOwnProperty(k)) ds.push(parseInt(k,10));
+    ds.sort(function(a,b){ return a-b; });
+    var s = 0;
+    for(var q=0;q<ds.length;q++){
+      if(q>0 && daysBetween(ds[q-1], ds[q]) > SESSION_GAP) s++;
+      sessOf[ds[q]] = s;
+    }
+  })();
+  function sessIdx(x){
+    var v = parseDateVal(cv(pool[x],'c_date'));
+    return v && sessOf[v]!==undefined ? sessOf[v] : -1;
+  }
+  function sameChamber(a,b){ return (pool[a].__src||'') === (pool[b].__src||''); }
+  function sameSession(a,b){ return sessIdx(a) === sessIdx(b); }
+  function askKey(x){ return keyText(cv(pool[x],'c_asker')).substring(0,30); }
+
+  /* ชั้น ๑ — คีย์เดิม (เลขที่กระทู้ หรือ ชื่อเรื่อง) แยกตามสมัย */
   var first = {};
   for(i=0;i<N;i++){
-    var k0 = questionKey(pool[i]);
+    var k0 = questionKey(pool[i]) + '|S' + sessIdx(i);
     if(first[k0]===undefined) first[k0] = i; else uni(first[k0], i);
   }
 
-  /* ดัชนี: ผู้ถาม → แถว (พร้อมวันที่) ไว้ค้นเร็ว */
-  var byAsk = {};
-  for(i=0;i<N;i++){
-    var ak0 = keyText(cv(pool[i],'c_asker')).substring(0,30);
-    (byAsk[ak0] || (byAsk[ak0]=[])).push(i);
-  }
-  function sameChamber(a,b){ return (pool[a].__src||'') === (pool[b].__src||''); }
-
-  /* ชั้น ๒ — คอลัมน์ J */
+  /* ชั้น ๒ — คอลัมน์ J "เลื่อนไปวันที่" → แถวของวันนั้นที่ชื่อเรื่องตรงกัน
+     (ชื่อผู้ถามไม่บังคับ — เรื่องเดียวกันถือเป็นกระทู้เดียวกัน) */
   for(i=0;i<N;i++){
     if(classifyStatus(pool[i])!=='defer') continue;
     var to = parseDateVal(cv(pool[i],'c_deferdate'));
-    if(!to) continue;
-    var lst = byAsk[keyText(cv(pool[i],'c_asker')).substring(0,30)] || [];
-    var tpA = keyText(cv(pool[i],'c_topic'));
+    if(!to || !byDate[to]) continue;
+    var lst = byDate[to], tpA = keyText(cv(pool[i],'c_topic')), akA = askKey(i);
+    var hitT = [], hitA = [];
     for(j=0;j<lst.length;j++){
       var c2 = lst[j];
-      if(c2===i || !sameChamber(i,c2)) continue;
-      if(parseDateVal(cv(pool[c2],'c_date'))!==to) continue;
-      if(keyText(cv(pool[c2],'c_topic'))!==tpA) continue;
-      uni(i, c2);
+      if(c2===i || !sameChamber(i,c2) || !sameSession(i,c2)) continue;
+      if(keyText(cv(pool[c2],'c_topic'))===tpA) hitT.push(c2);
+      else if(askKey(c2)===akA)                 hitA.push(c2);
     }
+    if(hitT.length) uni(i, hitT[0]);
+    else if(hitA.length===1) uni(i, hitA[0]);   /* เรื่องพิมพ์เพี้ยน แต่วันนั้นคนนี้มีรายการเดียว */
   }
 
   /* ชั้น ๓ — หมายเหตุ "เลื่อนมาจาก …" (คอลัมน์สุดท้ายของแถว) */
@@ -1604,20 +1636,19 @@ function groupQuestions(rows){
     }
     if(!note) continue;
     var from = dateInText(note);
-    if(!from) continue;
-    var lst3 = byAsk[keyText(cv(pool[i],'c_asker')).substring(0,30)] || [];
-    var tp3 = keyText(cv(pool[i],'c_topic')), cand = [], exact = [];
+    if(!from || !byDate[from]) continue;
+    var lst3 = byDate[from], tp3 = keyText(cv(pool[i],'c_topic')), ak3 = askKey(i);
+    var exact = [], byAk = [];
     for(j=0;j<lst3.length;j++){
       var c3 = lst3[j];
-      if(c3===i || !sameChamber(i,c3)) continue;
-      if(parseDateVal(cv(pool[c3],'c_date'))!==from) continue;
+      if(c3===i || !sameChamber(i,c3) || !sameSession(i,c3)) continue;
       if(classifyStatus(pool[c3])!=='defer') continue;
-      cand.push(c3);
       if(keyText(cv(pool[c3],'c_topic'))===tp3) exact.push(c3);
+      else if(askKey(c3)===ak3)                 byAk.push(c3);
     }
     /* ชื่อเรื่องตรงกันก่อน ถ้าไม่ตรงแต่วันนั้นผู้ถามคนนี้มีรายการเดียว ก็ถือว่าใช่ */
-    if(exact.length)        uni(exact[0], i);
-    else if(cand.length===1) uni(cand[0], i);
+    if(exact.length)         uni(exact[0], i);
+    else if(byAk.length===1) uni(byAk[0], i);
   }
 
   /* รวมผลเป็นกลุ่ม */
@@ -1717,6 +1748,36 @@ function buildOfficialReport(rows, cfg){
   var W1 = 34, W2 = 46;
   var CH   = cfg.chamber || '';                 /* 'สส.' | 'สว.' | '' */
   var TORD = typeOrderFor(CH);                  /* ประเภทกระทู้ของสภานี้ */
+
+  /* ── ตรวจกระทู้ที่กรอก "ประเภท" ไม่ตรงกันระหว่างแถวในสายเดียวกัน ──
+     สายเดียว = กระทู้เดียว จึงต้องเป็นประเภทเดียวตลอด
+     ถ้าสลับไปมา ระบบยึดแถวแรกเป็นหลัก ซึ่งอาจทำให้ถูกนับผิดประเภท */
+  (function(){
+    var bad = [];
+    for(var gi=0; gi<groups.length; gi++){
+      var gg = groups[gi], seenT = {}, listT = [], ri;
+      for(ri=0; ri<gg.rows.length; ri++){
+        var tt = normType(cv(gg.rows[ri],'c_category'));
+        if(tt==='other') continue;
+        if(!seenT[tt]){ seenT[tt] = 1; listT.push(tt); }
+      }
+      if(listT.length > 1){
+        var dsc = [];
+        for(ri=0; ri<gg.rows.length; ri++){
+          var t2 = normType(cv(gg.rows[ri],'c_category'));
+          dsc.push(fmtDate(cv(gg.rows[ri],'c_date'))+'='+(TYPE_LABEL[t2]||'?'));
+        }
+        bad.push('“'+gg.topic.substring(0,26)+'…” ('+esc(gg.asker.substring(0,20))+') → '+
+                 listT.map(function(x){ return TYPE_LABEL[x]; }).join(' / ')+
+                 ' · '+dsc.join(' · '));
+      }
+    }
+    if(bad.length){
+      warn.push('มี '+thNum(bad.length)+' กระทู้ที่กรอกประเภทไม่ตรงกันระหว่างแถวในสายเลื่อนเดียวกัน — '+
+                'ระบบยึดประเภทจากแถวแรก ทำให้อาจถูกนับผิดฝั่ง · '+bad.join(' || ')+
+                ' · แก้ช่องประเภทกระทู้ในชีตให้ทุกแถวของกระทู้เดียวกันตรงกัน');
+    }
+  })();
   var isSV = (CH === 'สว.');
 
   function head(txt){
@@ -1864,7 +1925,8 @@ function buildOfficialReport(rows, cfg){
     }
     if(gaps.length){
       warn.push('ช่วงที่ไม่ได้บันทึกวันที่ไว้เลยนานผิดปกติ ' + thNum(gaps.length) + ' ช่วง — ' + gaps.join(' · ') +
-                ' · ถ้าตรงกับช่วงปิดสมัยประชุมถือว่าปกติ');
+                ' · ช่วงที่ห่างเกิน ๓๐ วัน ระบบถือเป็นรอยต่อสมัยประชุมอยู่แล้ว '+
+                'กระทู้คนละสมัยจะไม่ถูกนับรวมเป็นกระทู้เดียวกัน');
     }
     if(dayOnly){
       warn.push('มีแถวที่ลงไว้แต่วันที่ ' + thNum(dayOnly) + ' แถว (วันที่ไม่มีวาระกระทู้/ไม่มีประชุม) — ไม่ถูกนับใน “' + thNum(totalDays) + ' ครั้ง”');
