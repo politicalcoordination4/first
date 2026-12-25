@@ -1517,13 +1517,27 @@ function extractParty(asker){
 }
 
 /* ── กุญแจระบุ "เรื่อง" เพื่อรวมสายเลื่อนเข้าด้วยกัน ── */
+/* ลดรูปข้อความสำหรับเทียบกัน — ทนการพิมพ์เพี้ยนที่เจอบ่อยในชีต
+   ตัดช่องว่างทั้งหมด · ตัด | ที่ใช้บังคับขึ้นบรรทัดใหม่ · แก้ เเ เป็น แ */
+function keyText(s){
+  return String(s||'').replace(/[\s\u200b\u00a0|]/g,'').replace(/เเ/g,'แ');
+}
 function questionKey(r){
   var src = r.__src || '';
   var kn  = cv(r,'c_knum').replace(/\s+/g,'');
-  var tp  = cv(r,'c_topic').replace(/\s+/g,' ').trim();
-  var ak  = cv(r,'c_asker').replace(/\s+/g,' ').trim();
+  var tp  = keyText(cv(r,'c_topic'));
+  var ak  = keyText(cv(r,'c_asker'));
   if(kn) return src+'|N:'+kn+'|'+tp.substring(0,30);
   return  src+'|T:'+tp+'|'+ak.substring(0,30);
+}
+/* ดึงวันที่ออกจากข้อความหมายเหตุ เช่น "เลื่อนมาจากวันที่ ๑๔ ธันวาคม ๒๕๖๙" */
+function dateInText(t){
+  t = String(t||'');
+  var m = t.match(/\d{1,2}\s*[^\d\s,\/]+\s*\d{2,4}/);
+  if(m){ var v = parseDateVal(m[0]); if(v) return v; }
+  m = t.match(/\d{1,2}\s*[\/-]\s*\d{1,2}\s*[\/-]\s*\d{2,4}/);
+  if(m){ return parseDateVal(m[0].replace(/\s+/g,'')); }
+  return 0;
 }
 
 /**
@@ -1532,11 +1546,85 @@ function questionKey(r){
  *                everDeferred, deferCount, answered, withdrawn, pending}
  */
 function groupQuestions(rows){
+  /* ─────────────────────────────────────────────────────────────
+     โยงแถวที่เป็นกระทู้เดียวกันเข้าด้วยกัน (union-find) ๓ ชั้น
+       ๑. คีย์เดิม — เลขที่กระทู้ หรือ เรื่อง+ผู้ถาม
+       ๒. คอลัมน์ J "วันที่เลื่อนไป" → แถวของผู้ถามคนเดียวกัน เรื่องเดียวกัน ในวันนั้น
+       ๓. หมายเหตุ "เลื่อนมาจากวันที่ …" → แถวต้นทางที่สถานะขอเลื่อน
+     ชั้น ๒–๓ จำเป็นสำหรับ สว. ซึ่งไม่กรอกเลขที่กระทู้ ทำให้ชื่อเรื่องที่พิมพ์
+     เพี้ยนไปนิดเดียวกลายเป็นคนละกระทู้ · สส. ไม่ได้รับผลกระทบเพราะมีเลขที่อยู่แล้ว
+     ───────────────────────────────────────────────────────────── */
+  var pool = [];
+  for(var p0=0;p0<rows.length;p0++){
+    if(cv(rows[p0],'c_topic')) pool.push(rows[p0]);
+  }
+  var N = pool.length, par = new Array(N), i, j;
+  for(i=0;i<N;i++) par[i] = i;
+  function find(x){ while(par[x]!==x){ par[x] = par[par[x]]; x = par[x]; } return x; }
+  function uni(a,b){ a=find(a); b=find(b); if(a!==b){ par[b]=a; return true; } return false; }
+
+  /* ชั้น ๑ — คีย์เดิม */
+  var first = {};
+  for(i=0;i<N;i++){
+    var k0 = questionKey(pool[i]);
+    if(first[k0]===undefined) first[k0] = i; else uni(first[k0], i);
+  }
+
+  /* ดัชนี: ผู้ถาม → แถว (พร้อมวันที่) ไว้ค้นเร็ว */
+  var byAsk = {};
+  for(i=0;i<N;i++){
+    var ak0 = keyText(cv(pool[i],'c_asker')).substring(0,30);
+    (byAsk[ak0] || (byAsk[ak0]=[])).push(i);
+  }
+  function sameChamber(a,b){ return (pool[a].__src||'') === (pool[b].__src||''); }
+
+  /* ชั้น ๒ — คอลัมน์ J */
+  for(i=0;i<N;i++){
+    if(classifyStatus(pool[i])!=='defer') continue;
+    var to = parseDateVal(cv(pool[i],'c_deferdate'));
+    if(!to) continue;
+    var lst = byAsk[keyText(cv(pool[i],'c_asker')).substring(0,30)] || [];
+    var tpA = keyText(cv(pool[i],'c_topic'));
+    for(j=0;j<lst.length;j++){
+      var c2 = lst[j];
+      if(c2===i || !sameChamber(i,c2)) continue;
+      if(parseDateVal(cv(pool[c2],'c_date'))!==to) continue;
+      if(keyText(cv(pool[c2],'c_topic'))!==tpA) continue;
+      uni(i, c2);
+    }
+  }
+
+  /* ชั้น ๓ — หมายเหตุ "เลื่อนมาจาก …" (คอลัมน์สุดท้ายของแถว) */
+  for(i=0;i<N;i++){
+    /* หมายเหตุไม่มีช่องตั้งค่า จึงกวาดหาจากคอลัมน์ท้าย ๆ ของแถว */
+    var note = '';
+    for(var nc=11; nc<pool[i].length; nc++){
+      var cell = String(pool[i][nc]||'');
+      if(cell.indexOf('เลื่อนมา')>=0 || cell.indexOf('เลือนมา')>=0){ note = cell; break; }
+    }
+    if(!note) continue;
+    var from = dateInText(note);
+    if(!from) continue;
+    var lst3 = byAsk[keyText(cv(pool[i],'c_asker')).substring(0,30)] || [];
+    var tp3 = keyText(cv(pool[i],'c_topic')), cand = [], exact = [];
+    for(j=0;j<lst3.length;j++){
+      var c3 = lst3[j];
+      if(c3===i || !sameChamber(i,c3)) continue;
+      if(parseDateVal(cv(pool[c3],'c_date'))!==from) continue;
+      if(classifyStatus(pool[c3])!=='defer') continue;
+      cand.push(c3);
+      if(keyText(cv(pool[c3],'c_topic'))===tp3) exact.push(c3);
+    }
+    /* ชื่อเรื่องตรงกันก่อน ถ้าไม่ตรงแต่วันนั้นผู้ถามคนนี้มีรายการเดียว ก็ถือว่าใช่ */
+    if(exact.length)        uni(exact[0], i);
+    else if(cand.length===1) uni(cand[0], i);
+  }
+
+  /* รวมผลเป็นกลุ่ม */
   var map = {}, order = [];
-  for(var i=0;i<rows.length;i++){
-    var r = rows[i];
-    if(!cv(r,'c_topic')) continue;
-    var k = questionKey(r);
+  for(i=0;i<N;i++){
+    var r = pool[i];
+    var k = 'g'+find(i);
     if(!map[k]){
       map[k] = { key:k, topic:cv(r,'c_topic'), asker:cv(r,'c_asker'),
                  party:extractParty(cv(r,'c_asker')),
@@ -1552,7 +1640,7 @@ function groupQuestions(rows){
   }
 
   var out = [];
-  for(var j=0;j<order.length;j++){
+  for(j=0;j<order.length;j++){
     var g = map[order[j]];
 
     /* เรียงแถวในสายตามวันที่ */
